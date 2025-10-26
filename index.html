@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>Product Trace DApp</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://unpkg.com/ethers@6.12.1/dist/ethers.umd.min.js"></script>
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; max-width: 780px; margin: 32px auto; line-height: 1.5; }
+    input { width: 100%; padding: 8px; margin: 6px 0 12px; }
+    button { padding: 10px 14px; cursor: pointer; }
+    pre { background: #f6f8fa; padding: 12px; overflow: auto; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Product Trace DApp</h1>
+
+  <button id="connect">🔗 Mit MetaMask verbinden</button>
+  <p id="status">Nicht verbunden.</p>
+
+  <h3>Trace hinzufügen</h3>
+  <div class="row">
+    <input id="productId" placeholder="productId (z. B. EAN_123...)" />
+    <input id="batchId" placeholder="batchId (z. B. 2025-10-01-A)" />
+  </div>
+  <input id="cid" placeholder="IPFS CID (z. B. bafy...)" />
+  <input id="checksum" placeholder="bytes32 Checksumme oder leer = 0x00..00" />
+  <button id="record">📦 recordTrace()</button>
+
+  <h3>Letzten Eintrag anzeigen</h3>
+  <div class="row">
+    <input id="productId2" placeholder="productId" />
+    <input id="batchId2" placeholder="batchId" />
+  </div>
+  <button id="read">🔍 latest()</button>
+  <pre id="output"></pre>
+
+<script>
+const CONTRACT_ADDRESS = "0xD41f3D65e4AFDcDc4c25A6AC1cBACeD8fbA96196";
+const CHAIN_ID_DEC = 84532;             // Base Sepolia
+const CHAIN_ID_HEX = "0x14a34";         // 84532 in hex
+const CHAIN_NAME   = "Base Sepolia";
+const RPC_URL      = "https://sepolia.base.org";
+const EXPLORER_URL = "https://sepolia.basescan.org";
+
+const ABI = [
+  {
+    "inputs": [
+      {"internalType": "string", "name": "productId", "type": "string"},
+      {"internalType": "string", "name": "batchId", "type": "string"},
+      {"internalType": "string", "name": "cid", "type": "string"},
+      {"internalType": "bytes32", "name": "checksum", "type": "bytes32"}
+    ],
+    "name": "recordTrace",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {"internalType": "string", "name": "productId", "type": "string"},
+      {"internalType": "string", "name": "batchId", "type": "string"}
+    ],
+    "name": "latest",
+    "outputs": [
+      {
+        "components": [
+          {"internalType": "string", "name": "cid", "type": "string"},
+          {"internalType": "bytes32", "name": "checksum", "type": "bytes32"},
+          {"internalType": "uint64", "name": "time", "type": "uint64"},
+          {"internalType": "address", "name": "by", "type": "address"}
+        ],
+        "internalType": "struct ProductTraceRegistry.Record",
+        "name": "",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  }
+];
+
+let provider, signer, contract;
+
+function setStatus(msg) {
+  document.getElementById("status").textContent = msg;
+}
+
+function toBytes32OrZero(input) {
+  const zero = "0x" + "0".repeat(64);
+  if (!input || input.trim() === "") return zero;
+  const x = input.trim().toLowerCase();
+  if (x === "0x0" || x === "0x") return zero;
+  // einfache Validierung: 0x + 64 hex
+  const re = /^0x[0-9a-f]{64}$/;
+  if (!re.test(x)) throw new Error("Ungültige bytes32-Checksumme. Erwartet 0x gefolgt von 64 Hex-Zeichen.");
+  return x;
+}
+
+async function ensureNetwork() {
+  const current = await window.ethereum.request({ method: "eth_chainId" });
+  if (current.toLowerCase() === CHAIN_ID_HEX) return;
+
+  try {
+    await window.ethereum.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: CHAIN_ID_HEX }]
+    });
+  } catch (e) {
+    if (e.code === 4902) {
+      // Chain fehlt, füge sie hinzu
+      await window.ethereum.request({
+        method: "wallet_addEthereumChain",
+        params: [{
+          chainId: CHAIN_ID_HEX,
+          chainName: CHAIN_NAME,
+          rpcUrls: [RPC_URL],
+          nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+          blockExplorerUrls: [EXPLORER_URL]
+        }]
+      });
+    } else {
+      throw e;
+    }
+  }
+}
+
+document.getElementById("connect").onclick = async () => {
+  try {
+    if (!window.ethereum) {
+      alert("Bitte MetaMask installieren.");
+      return;
+    }
+    await window.ethereum.request({ method: "eth_requestAccounts" });
+    await ensureNetwork();
+
+    provider = new ethers.BrowserProvider(window.ethereum);
+    signer = await provider.getSigner();
+    contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+
+    const addr = await signer.getAddress();
+    const net = await provider.getNetwork();
+    setStatus(`✅ Verbunden: ${addr} | ChainId: ${net.chainId.toString()}`);
+  } catch (err) {
+    console.error(err);
+    setStatus("❌ Verbindungsfehler: " + (err?.message || err));
+  }
+};
+
+document.getElementById("record").onclick = async () => {
+  try {
+    if (!contract) return alert("Bitte zuerst verbinden.");
+    const p = document.getElementById("productId").value.trim();
+    const b = document.getElementById("batchId").value.trim();
+    const c = document.getElementById("cid").value.trim();
+    const h = toBytes32OrZero(document.getElementById("checksum").value);
+
+    if (!p || !b || !c) return alert("Bitte productId, batchId und cid ausfüllen.");
+
+    setStatus("⏳ Sende Transaktion...");
+    const tx = await contract.recordTrace(p, b, c, h);
+    setStatus("⏳ Warte auf Bestätigung... " + tx.hash);
+    const rc = await tx.wait();
+    setStatus("✅ TX bestätigt: " + tx.hash);
+
+    // Optional: Link zum Explorer
+    console.log(`Explorer: ${EXPLORER_URL}/tx/${tx.hash}`);
+    alert("Gespeichert!\nTX: " + tx.hash);
+  } catch (err) {
+    console.error(err);
+    setStatus("❌ Fehler bei recordTrace: " + (err?.shortMessage || err?.message || err));
+  }
+};
+
+document.getElementById("read").onclick = async () => {
+  try {
+    if (!contract) return alert("Bitte zuerst verbinden.");
+    const p = document.getElementById("productId2").value.trim();
+    const b = document.getElementById("batchId2").value.trim();
+    if (!p || !b) return alert("Bitte productId und batchId eingeben.");
+
+    const rec = await contract.latest(p, b);
+    // Ethers v6 Struct: direkt als Objekt mit Feldern nutzbar
+    document.getElementById("output").textContent = JSON.stringify({
+      cid: rec.cid,
+      checksum: rec.checksum,
+      time: Number(rec.time),
+      by: rec.by
+    }, null, 2);
+  } catch (err) {
+    console.error(err);
+    // typischer revert-Fehler bei nicht existierendem Datensatz: "no record"
+    document.getElementById("output").textContent = "❌ Lese-Fehler: " + (err?.shortMessage || err?.message || err);
+  }
+};
+
+// nützliche Events
+if (window.ethereum) {
+  window.ethereum.on("chainChanged", () => window.location.reload());
+  window.ethereum.on("accountsChanged", () => window.location.reload());
+}
+</script>
+</body>
+</html>
